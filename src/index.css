@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto,
+      'Noto Sans Arabic', 'Segoe UI Arabic', Tahoma, sans-serif;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    overscroll-behavior-y: contain;
+  }
+
+  /* Ensure mixed Arabic & English clinical notes render smoothly */
+  textarea,
+  input[type='text'],
+  input[type='search'] {
+    font-size: 16px; /* avoids iOS zoom-on-focus */
+  }
+}
+
+.safe-pb {
+  padding-bottom: max(env(safe-area-inset-bottom), 0.75rem);
+}
+
+.safe-pt {
+  padding-top: max(env(safe-area-inset-top), 0px);
+}
+
+/* Custom sleek scrollbar for mobile pill rows */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
