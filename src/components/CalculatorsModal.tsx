@@ -10,9 +10,11 @@ import {
   calculatePrbcVolume,
   calculateUrineOutput,
   HYPERLEUKOCYTOSIS_NOTE,
+  parseClinicalNumber,
   parseNumeric,
   TLS_FEATURES,
   TLS_GUIDANCE,
+  validateClinicalValue,
   type AlbuminUnit,
   type CalciumUnit,
   type CreatinineUnit,
@@ -95,25 +97,64 @@ export function CalculatorsPanel({
     return auto;
   });
 
+  const wbcParsed = useMemo(() => parseClinicalNumber(wbc), [wbc]);
+  const segsParsed = useMemo(() => parseClinicalNumber(segs), [segs]);
+  const bandsParsed = useMemo(() => parseClinicalNumber(bands), [bands]);
+  const wtParsed = useMemo(() => parseClinicalNumber(weight), [weight]);
+  const htParsed = useMemo(() => parseClinicalNumber(height), [height]);
+
+  const wbcCheck = useMemo(
+    () =>
+      wbcParsed.ok
+        ? validateClinicalValue(wbcUnit === 'k' ? 'wbc_k' : 'wbc_cells', wbcParsed.value)
+        : { level: 'block' as const, message: wbcParsed.message },
+    [wbcParsed, wbcUnit]
+  );
+  const wtCheck = useMemo(
+    () =>
+      wtParsed.ok
+        ? validateClinicalValue('weight_kg', wtParsed.value)
+        : { level: 'block' as const, message: wtParsed.message },
+    [wtParsed]
+  );
+  const htCheck = useMemo(
+    () =>
+      htParsed.ok
+        ? validateClinicalValue('height_cm', htParsed.value)
+        : { level: 'block' as const, message: htParsed.message },
+    [htParsed]
+  );
+
   const ancRes = useMemo(
     () =>
-      calculateAnc({
-        wbc: parseNumeric(wbc),
-        unit: wbcUnit,
-        segs: parseNumeric(segs),
-        bands: parseNumeric(bands),
-      }),
-    [bands, segs, wbc, wbcUnit]
+      wbcCheck.level === 'block' || !segsParsed.ok || !bandsParsed.ok
+        ? ({ ok: false, code: 'wbc' } as const)
+        : calculateAnc({
+            wbc: wbcParsed.ok ? wbcParsed.value : null,
+            unit: wbcUnit,
+            segs: segsParsed.value,
+            bands: bandsParsed.value,
+          }),
+    [bandsParsed, segsParsed, wbcCheck.level, wbcParsed, wbcUnit]
   );
 
   const bsaRes = useMemo(
-    () => calculateBsa({ weightKg: parseNumeric(weight), heightCm: parseNumeric(height) }),
-    [height, weight]
+    () =>
+      wtCheck.level === 'block' || htCheck.level === 'block'
+        ? ({ ok: false, code: 'weight' } as const)
+        : calculateBsa({
+            weightKg: wtParsed.ok ? wtParsed.value : null,
+            heightCm: htParsed.ok ? htParsed.value : null,
+          }),
+    [htCheck.level, htParsed, wtCheck.level, wtParsed]
   );
 
   const abxRes = useMemo(
-    () => calculateAntimicrobialDose(abxId, parseNumeric(weight)),
-    [abxId, weight]
+    () =>
+      wtCheck.level === 'block'
+        ? ({ ok: false, code: 'weight' } as const)
+        : calculateAntimicrobialDose(abxId, wtParsed.ok ? wtParsed.value : null),
+    [abxId, wtCheck.level, wtParsed]
   );
 
   const prbcRes = useMemo(
@@ -236,28 +277,50 @@ export function CalculatorsPanel({
                   Weight (kg)
                 </label>
                 <input
-                  type="number"
-                  step="0.1"
+                  type="text"
                   inputMode="decimal"
+                  dir="ltr"
                   value={weight}
                   onChange={(e) => setWeight(e.target.value)}
                   placeholder="22.5"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                  className={`w-full rounded-lg border bg-white px-2.5 py-1.5 font-mono text-sm dark:bg-slate-900 dark:text-white ${
+                    wtCheck.level === 'block'
+                      ? 'border-red-500'
+                      : wtCheck.level === 'extreme'
+                        ? 'border-amber-500'
+                        : 'border-slate-300 dark:border-slate-700'
+                  }`}
                 />
+                {wtCheck.level !== 'ok' && (
+                  <p className={`mt-0.5 text-[10px] font-semibold ${wtCheck.level === 'block' ? 'text-red-600' : 'text-amber-700'}`}>
+                    {wtCheck.message}
+                  </p>
+                )}
               </div>
               <div>
                 <label className="mb-0.5 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                   Height (cm)
                 </label>
                 <input
-                  type="number"
-                  step="0.1"
+                  type="text"
                   inputMode="decimal"
+                  dir="ltr"
                   value={height}
                   onChange={(e) => setHeight(e.target.value)}
                   placeholder="115"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                  className={`w-full rounded-lg border bg-white px-2.5 py-1.5 font-mono text-sm dark:bg-slate-900 dark:text-white ${
+                    htCheck.level === 'block'
+                      ? 'border-red-500'
+                      : htCheck.level === 'extreme'
+                        ? 'border-amber-500'
+                        : 'border-slate-300 dark:border-slate-700'
+                  }`}
                 />
+                {htCheck.level !== 'ok' && (
+                  <p className={`mt-0.5 text-[10px] font-semibold ${htCheck.level === 'block' ? 'text-red-600' : 'text-amber-700'}`}>
+                    {htCheck.message}
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -286,12 +349,25 @@ export function CalculatorsPanel({
                     WBC
                   </label>
                   <input
+                    type="text"
                     inputMode="decimal"
+                    dir="ltr"
                     value={wbc}
                     onChange={(e) => setWbc(e.target.value)}
                     placeholder={wbcUnit === 'k' ? '2.4' : '2400'}
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    className={`w-full rounded-lg border px-2.5 py-2 font-mono text-sm dark:bg-slate-800 dark:text-white ${
+                      wbcCheck.level === 'block'
+                        ? 'border-red-500'
+                        : wbcCheck.level === 'extreme'
+                          ? 'border-amber-500'
+                          : 'border-slate-300 dark:border-slate-700'
+                    }`}
                   />
+                  {wbcCheck.level !== 'ok' && (
+                    <p className={`mt-0.5 text-[10px] font-semibold ${wbcCheck.level === 'block' ? 'text-red-600' : 'text-amber-700'}`}>
+                      {wbcCheck.message}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="mb-0.5 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
@@ -415,6 +491,11 @@ export function CalculatorsPanel({
                   ))}
                 </select>
               </div>
+              {patient && patient.allergies && !/^(none|no known|unknown|—|-)$/i.test(patient.allergies.trim()) && (
+                <div className="rounded-xl border border-red-400 bg-red-50 px-3 py-2 text-xs font-bold text-red-900 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200">
+                  ⚠ Patient Allergy: {patient.allergies}
+                </div>
+              )}
               {abxRes.ok ? (
                 <div className="space-y-1.5 rounded-2xl border border-teal-300 bg-teal-50 p-4 dark:border-teal-800 dark:bg-teal-950/50">
                   <div className="text-xs font-semibold text-teal-800 dark:text-teal-300">

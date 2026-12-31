@@ -1,8 +1,10 @@
 import { X } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { BLOOD_GROUPS, SEVERITY_META, SUB_UNITS, URGENT_FLAGS } from '../lib/constants';
 import { todayISO } from '../lib/dates';
+import { parseClinicalNumber, validateClinicalValue } from '../lib/numeric';
+import { findDuplicateMrn } from '../lib/patients';
 import type { Severity, SubUnit, UrgentFlag } from '../types/clinical';
 import { VoiceTextarea } from './VoiceTextarea';
 
@@ -12,7 +14,7 @@ interface NewPatientModalProps {
 }
 
 export function NewPatientModal({ onClose, onCreated }: NewPatientModalProps) {
-  const { createPatient } = useApp();
+  const { createPatient, patients, notify } = useApp();
   const [shortName, setShortName] = useState('');
   const [mrn, setMrn] = useState('');
   const [ageLabel, setAgeLabel] = useState('');
@@ -36,6 +38,22 @@ export function NewPatientModal({ onClose, onCreated }: NewPatientModalProps) {
   const [watchOuts, setWatchOuts] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const duplicatePatient = useMemo(
+    () => findDuplicateMrn(patients, mrn),
+    [mrn, patients]
+  );
+
+  const wtParsed = useMemo(() => parseClinicalNumber(weightKg), [weightKg]);
+  const bsaParsed = useMemo(() => parseClinicalNumber(bsa), [bsa]);
+  const wtCheck = useMemo(
+    () => (wtParsed.ok ? validateClinicalValue('weight_kg', wtParsed.value) : { level: 'block' as const, message: wtParsed.message }),
+    [wtParsed]
+  );
+  const bsaCheck = useMemo(
+    () => (bsaParsed.ok ? validateClinicalValue('bsa', bsaParsed.value) : { level: 'block' as const, message: bsaParsed.message }),
+    [bsaParsed]
+  );
+
   const toggleFlag = (f: UrgentFlag) => {
     setFlags((prev) => (prev.includes(f) ? prev.filter((x) => x !== f) : [...prev, f]));
   };
@@ -43,6 +61,30 @@ export function NewPatientModal({ onClose, onCreated }: NewPatientModalProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!shortName.trim() || !mrn.trim() || !diagnosis.trim()) return;
+    if (wtCheck.level === 'block') {
+      notify(wtCheck.message || 'Invalid weight.', 'error');
+      return;
+    }
+    if (bsaCheck.level === 'block') {
+      notify(bsaCheck.message || 'Invalid BSA.', 'error');
+      return;
+    }
+    if (wtCheck.level === 'extreme' || bsaCheck.level === 'extreme') {
+      const msgs = [wtCheck.level === 'extreme' ? wtCheck.message : '', bsaCheck.level === 'extreme' ? bsaCheck.message : '']
+        .filter(Boolean)
+        .join('\n');
+      if (!window.confirm(`${msgs}\n\nSave anyway?`)) return;
+    }
+    if (duplicatePatient) {
+      const statusTxt = duplicatePatient.status === 'discharged' ? 'Archived' : 'Active';
+      if (
+        !window.confirm(
+          `MRN ${mrn.trim()} already exists (${duplicatePatient.short_name} — ${statusTxt}). Create a duplicate record anyway?`
+        )
+      ) {
+        return;
+      }
+    }
     setSaving(true);
     try {
       const pt = await createPatient({
@@ -60,8 +102,8 @@ export function NewPatientModal({ onClose, onCreated }: NewPatientModalProps) {
         flags,
         transfusion_thresholds: thresholds,
         basic_history: basicHistory,
-        weight_kg: weightKg ? Number.parseFloat(weightKg) : null,
-        bsa: bsa ? Number.parseFloat(bsa) : null,
+        weight_kg: wtParsed.ok ? wtParsed.value : null,
+        bsa: bsaParsed.ok ? bsaParsed.value : null,
         protocol_name: protocolName,
         cycle_number: Number.parseInt(cycleNum, 10) || 1,
         cycle_start_date: cycleStart,
@@ -119,6 +161,22 @@ export function NewPatientModal({ onClose, onCreated }: NewPatientModalProps) {
               />
             </div>
           </div>
+
+          {duplicatePatient && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+              <span>
+                MRN already used by <strong>{duplicatePatient.short_name}</strong> (
+                {duplicatePatient.status === 'discharged' ? 'Archived' : 'Active'}).
+              </span>
+              <button
+                type="button"
+                onClick={() => onCreated(duplicatePatient.id)}
+                className="shrink-0 rounded-lg bg-amber-700 px-2.5 py-1 text-[11px] font-bold text-white"
+              >
+                Open
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -291,26 +349,50 @@ export function NewPatientModal({ onClose, onCreated }: NewPatientModalProps) {
                 Wt (kg)
               </label>
               <input
-                type="number"
-                step="0.1"
+                type="text"
+                inputMode="decimal"
+                dir="ltr"
                 value={weightKg}
                 onChange={(e) => setWeightKg(e.target.value)}
                 placeholder="22.5"
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                className={`w-full rounded-xl border px-3 py-2 text-sm dark:bg-slate-800 dark:text-white ${
+                  wtCheck.level === 'block'
+                    ? 'border-red-500'
+                    : wtCheck.level === 'extreme'
+                      ? 'border-amber-500'
+                      : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {wtCheck.level !== 'ok' && (
+                <p className={`mt-0.5 text-[10px] font-semibold ${wtCheck.level === 'block' ? 'text-red-600' : 'text-amber-700'}`}>
+                  {wtCheck.message}
+                </p>
+              )}
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                 BSA (m²)
               </label>
               <input
-                type="number"
-                step="0.01"
+                type="text"
+                inputMode="decimal"
+                dir="ltr"
                 value={bsa}
                 onChange={(e) => setBsa(e.target.value)}
                 placeholder="0.86"
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                className={`w-full rounded-xl border px-3 py-2 text-sm dark:bg-slate-800 dark:text-white ${
+                  bsaCheck.level === 'block'
+                    ? 'border-red-500'
+                    : bsaCheck.level === 'extreme'
+                      ? 'border-amber-500'
+                      : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {bsaCheck.level !== 'ok' && (
+                <p className={`mt-0.5 text-[10px] font-semibold ${bsaCheck.level === 'block' ? 'text-red-600' : 'text-amber-700'}`}>
+                  {bsaCheck.message}
+                </p>
+              )}
             </div>
           </div>
 

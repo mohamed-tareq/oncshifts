@@ -13,6 +13,7 @@ import { useApp, type PendingPhotoDraft } from '../context/AppContext';
 import { LAB_FIELDS, REPORT_TYPES } from '../lib/constants';
 import { calcANC, formatBytes, todayISO } from '../lib/dates';
 import { compressReportPhoto } from '../lib/imageCompress';
+import { parseClinicalNumber, validateClinicalValue, type ClinicalFieldKey } from '../lib/numeric';
 import { runOfflineLabOcr } from '../lib/ocr';
 import type { LabSourceType, LabValues, ReportType } from '../types/clinical';
 
@@ -151,17 +152,38 @@ export function PhotoReportModal({ patientId, patientName, onClose }: PhotoRepor
     }
   };
 
-  const parsedLabValues = useMemo<LabValues>(() => {
-    const vals: LabValues = {};
+  const labFieldValidation = useMemo(() => {
+    const values: LabValues = {};
+    const errors: Record<string, string> = {};
+    const extremes: Record<string, string> = {};
     for (const f of LAB_FIELDS) {
       const raw = labInputs[f.key];
-      if (raw && raw.trim() !== '') {
-        const n = Number.parseFloat(raw.replace(',', '.'));
-        if (Number.isFinite(n)) vals[f.key] = n;
+      if (!raw || raw.trim() === '') continue;
+      const parsed = parseClinicalNumber(raw);
+      if (!parsed.ok) {
+        errors[f.key] = parsed.message;
+        continue;
       }
+      if (parsed.value == null) continue;
+      const fieldKey = (f.key === 'wbc' ? 'wbc_k' : f.key) as ClinicalFieldKey;
+      const check = validateClinicalValue(fieldKey, parsed.value);
+      if (check.level === 'block') {
+        errors[f.key] = check.message || 'Out of possible range.';
+        continue;
+      }
+      if (check.level === 'extreme') {
+        extremes[f.key] = check.message || 'Extreme value — confirm.';
+      }
+      values[f.key] = parsed.value;
     }
-    return vals;
+    return { values, errors, extremes };
   }, [labInputs]);
+
+  const parsedLabValues = labFieldValidation.values;
+  const labErrors = labFieldValidation.errors;
+  const labExtremes = labFieldValidation.extremes;
+  const hasLabErrors = Object.keys(labErrors).length > 0;
+  const hasLabExtremes = Object.keys(labExtremes).length > 0;
 
   const autoAnc = useMemo(
     () => (parsedLabValues.anc == null ? calcANC(parsedLabValues.wbc, parsedLabValues.neut_pct) : null),
@@ -172,6 +194,14 @@ export function PhotoReportModal({ patientId, patientName, onClose }: PhotoRepor
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (hasLabErrors) {
+      notify('Fix invalid or impossible lab values before saving.', 'error');
+      return;
+    }
+    if (hasLabExtremes) {
+      const summary = Object.values(labExtremes).join('\n');
+      if (!window.confirm(`${summary}\n\nSave these extreme value(s)?`)) return;
+    }
     if (drafts.length === 0 && !hasAnyLab && !title.trim() && !notes.trim()) {
       notify('Attach a photo or enter at least one lab value.', 'warning');
       return;
@@ -487,25 +517,37 @@ export function PhotoReportModal({ patientId, patientName, onClose }: PhotoRepor
 
             {showLabGrid && (
               <div className="grid grid-cols-3 gap-2">
-                {LAB_FIELDS.map((f) => (
-                  <div key={f.key}>
-                    <label className="mb-0.5 flex items-baseline justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                      <span>{f.short}</span>
-                      <span className="text-[9px] font-normal opacity-80">{f.unit}</span>
-                    </label>
-                    <input
-                      type="number"
-                      step={f.step}
-                      inputMode="decimal"
-                      value={labInputs[f.key] ?? ''}
-                      onChange={(e) =>
-                        setLabInputs((prev) => ({ ...prev, [f.key]: e.target.value }))
-                      }
-                      placeholder={f.placeholder}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-sm focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    />
-                  </div>
-                ))}
+                {LAB_FIELDS.map((f) => {
+                  const err = labErrors[f.key];
+                  const ext = labExtremes[f.key];
+                  return (
+                    <div key={f.key}>
+                      <label className="mb-0.5 flex items-baseline justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                        <span>{f.short}</span>
+                        <span className="text-[9px] font-normal opacity-80">{f.unit}</span>
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        dir="ltr"
+                        value={labInputs[f.key] ?? ''}
+                        onChange={(e) =>
+                          setLabInputs((prev) => ({ ...prev, [f.key]: e.target.value }))
+                        }
+                        placeholder={f.placeholder}
+                        className={`w-full rounded-lg border bg-white px-2.5 py-1.5 font-mono text-sm focus:outline-none dark:bg-slate-800 dark:text-white ${
+                          err
+                            ? 'border-red-500 ring-1 ring-red-400'
+                            : ext
+                              ? 'border-amber-500 ring-1 ring-amber-400'
+                              : 'border-slate-300 focus:border-teal-600 dark:border-slate-700'
+                        }`}
+                      />
+                      {err && <p className="mt-0.5 text-[10px] font-semibold text-red-600">{err}</p>}
+                      {!err && ext && <p className="mt-0.5 text-[10px] font-semibold text-amber-700">Check value</p>}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -2,11 +2,14 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { I18nProvider } from '../i18n/I18nContext';
 import {
   clearClinicalData,
+  clearCloudDataOnSignOut,
+  cloudDb,
   db,
   DEFAULT_SETTINGS,
   getSettings,
   queueMutation,
   saveSettings,
+  setActiveDbMode,
 } from '../db/database';
 import { DEMO_PROFILES, seedDemoDataIfEmpty } from '../db/seed';
 import { calcANC, formatShiftLabel, makeId, todayISO } from '../lib/dates';
@@ -220,13 +223,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ]);
 
     setProfiles(pr);
-    setPatients(pt);
+    setPatients(pt.filter((p) => !p.deleted_at));
     setProtocols(cp);
-    setHandovers(ho);
-    setTasks(tk);
-    setLabs(lb);
-    setReports(rp);
-    setPhotos(ph);
+    setHandovers(ho.filter((h) => !h.deleted_at));
+    setTasks(tk.filter((t) => !t.deleted_at));
+    setLabs(lb.filter((l) => !l.deleted_at));
+    setReports(rp.filter((r) => !r.deleted_at));
+    setPhotos(ph.filter((p) => !p.deleted_at));
     setTransfers(tr);
     setAuditLogs(au);
     setSettings(s);
@@ -263,6 +266,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSyncing(true);
     try {
       const res = await syncWithSupabase();
+      if (res.deactivated) {
+        await supabase?.auth.signOut().catch(() => undefined);
+        await clearCloudDataOnSignOut();
+        setUser(null);
+        await refreshAll();
+        notify('Account deactivated by admin. Local cloud data cleared.', 'error');
+        return;
+      }
       setPendingSync(res.pendingCount);
       setFailedSync(res.failedCount);
       setLastSyncError(res.lastError);
@@ -278,9 +289,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         const s = await getSettings();
+        setActiveDbMode(s.mode);
         setSettings(s);
 
-        const savedSession = await db.kv.get('active_user');
+        const savedSession = await cloudDb.kv.get('active_user');
         if (s.mode === 'demo' && savedSession?.value) {
           await seedDemoDataIfEmpty();
           setUser(savedSession.value as Profile);
@@ -297,11 +309,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 .maybeSingle();
               if (prof && prof.active) {
                 setUser(prof as Profile);
-                await db.kv.put({ key: 'active_user', value: prof });
+                await cloudDb.kv.put({ key: 'active_user', value: prof });
               }
             }
           } else {
-            await db.kv.delete('active_user');
+            await clearCloudDataOnSignOut();
           }
         }
         await refreshAll();
@@ -385,10 +397,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const enterDemoMode = useCallback(
     async (profileId = 'demo-res-1') => {
+      setActiveDbMode('demo');
       await seedDemoDataIfEmpty();
       const profile = DEMO_PROFILES.find((p) => p.id === profileId) || DEMO_PROFILES[1];
       await saveSettings({ mode: 'demo' });
-      await db.kv.put({ key: 'active_user', value: profile });
+      await cloudDb.kv.put({ key: 'active_user', value: profile });
       setUser(profile);
       await refreshAll();
       notify(`Signed in (Demo Mode) as ${profile.display_name}`, 'info');
@@ -400,7 +413,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (profileId: string) => {
       const profile = profiles.find((p) => p.id === profileId) || DEMO_PROFILES.find((p) => p.id === profileId);
       if (!profile) return;
-      await db.kv.put({ key: 'active_user', value: profile });
+      await cloudDb.kv.put({ key: 'active_user', value: profile });
       setUser(profile);
       notify(`Switched to ${profile.display_name}`, 'info');
     },
@@ -435,14 +448,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'This account has been deactivated by the unit admin.' };
       }
 
-      // Clear demo data if switching from demo -> cloud
-      const prevSettings = await getSettings();
-      if (prevSettings.mode === 'demo') {
-        await clearClinicalData();
-        await db.profiles.clear();
-      }
+      // Switch to isolated Cloud IndexedDB (never touches Demo database!)
+      setActiveDbMode('cloud');
       await saveSettings({ mode: 'cloud' });
-      await db.kv.put({ key: 'active_user', value: prof });
+      await cloudDb.kv.put({ key: 'active_user', value: prof });
       setUser(prof as Profile);
       await triggerSync();
       await refreshAll();
@@ -453,12 +462,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const forceLogout = useCallback(async () => {
-    if (settings.mode === 'cloud' && supabase) {
-      await supabase.auth.signOut().catch(() => undefined);
+    if (settings.mode === 'cloud') {
+      if (supabase) await supabase.auth.signOut().catch(() => undefined);
+      await clearCloudDataOnSignOut();
+      setActiveDbMode('demo');
+      setPatients([]);
+      setHandovers([]);
+      setTasks([]);
+      setLabs([]);
+      setReports([]);
+      setPhotos([]);
+      setTransfers([]);
+      setAuditLogs([]);
+    } else {
+      await cloudDb.kv.delete('active_user');
     }
-    await db.kv.delete('active_user');
     setUser(null);
-    notify('Signed out.', 'info');
+    notify('Signed out & cleared session data.', 'info');
   }, [notify, settings.mode]);
 
   const logout = useCallback(async () => {
@@ -735,6 +755,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         severity: patch.severity,
         summary: patch.summary.trim(),
         watch_outs: patch.watch_outs.trim(),
+        base_updated_at: existing.updated_at,
         updated_at: now,
       };
       await db.handovers.put(updated);
@@ -779,12 +800,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!user) return;
       const existing = await db.handovers.get(handoverId);
       if (!existing) return;
-      await db.handovers.delete(handoverId);
-      await queueMutation('handover', handoverId, 'delete', { id: handoverId });
+      const now = new Date().toISOString();
+      // Soft-delete tombstone so deletion propagates cleanly to offline phones
+      const tombstone: Handover = { ...existing, deleted_at: now, updated_at: now };
+      await db.handovers.put(tombstone);
+      await queueMutation('handover', handoverId, 'upsert', tombstone);
 
       // Update patient's headline severity to the next latest remaining handover
       const remaining = (await db.handovers.where('patient_id').equals(existing.patient_id).toArray())
-        .filter((h) => !h.conflict_of_id)
+        .filter((h) => !h.conflict_of_id && !h.deleted_at)
         .sort((a, b) => b.created_at.localeCompare(a.created_at));
       if (remaining[0]) {
         const pt = await db.patients.get(existing.patient_id);
@@ -897,8 +921,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const deleteTask: AppContextValue['deleteTask'] = useCallback(
     async (taskId) => {
-      await db.tasks.delete(taskId);
-      await queueMutation('task', taskId, 'delete', { id: taskId });
+      const existing = await db.tasks.get(taskId);
+      if (!existing) return;
+      const now = new Date().toISOString();
+      // Soft-delete tombstone so deletion propagates cleanly to offline phones
+      const tombstone: TaskItem = { ...existing, deleted_at: now, updated_at: now };
+      await db.tasks.put(tombstone);
+      await queueMutation('task', taskId, 'upsert', tombstone);
       await refreshAll();
       void triggerSync();
     },

@@ -6,12 +6,14 @@ import {
   Calculator,
   Camera,
   CheckCircle2,
+  ChevronDown,
   Circle,
   Clock,
   Copy,
   FileImage,
   ListChecks,
   MapPin,
+  MoreHorizontal,
   Pencil,
   Phone,
   Plus,
@@ -41,6 +43,8 @@ import {
   todayISO,
 } from '../lib/dates';
 import { getSignedPhotoUrl } from '../lib/sync';
+import { parseClinicalNumber, validateClinicalValue } from '../lib/numeric';
+import { findDuplicateMrn } from '../lib/patients';
 import { copyTextToClipboard, formatPatientWhatsApp } from '../lib/whatsapp';
 import type {
   ClinicalReport,
@@ -98,6 +102,8 @@ export function PatientDetailView({ patientId, onBack }: PatientDetailViewProps)
   const [showAddReport, setShowAddReport] = useState(false);
   const [showCalcs, setShowCalcs] = useState(false);
   const [showChecklists, setShowChecklists] = useState(false);
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const [viewer, setViewer] = useState<{ photos: ReportPhoto[]; index: number; title: string } | null>(
     null
   );
@@ -323,6 +329,7 @@ export function PatientDetailView({ patientId, onBack }: PatientDetailViewProps)
       patient,
       protocol: activeProtocol,
       handover: latestHandover,
+      previousHandover: patientHandovers[1],
       latestLab: patientLabs[0],
       openTasks,
       initialsOnly: settings.whatsapp_initials_only,
@@ -361,6 +368,41 @@ export function PatientDetailView({ patientId, onBack }: PatientDetailViewProps)
   const handleSaveMeta = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!mName.trim() || !mMrn.trim() || !mDx.trim()) return;
+
+    const wtParsed = parseClinicalNumber(mWt);
+    const bsaParsed = parseClinicalNumber(mBsa);
+    if (!wtParsed.ok) {
+      notify(wtParsed.message, 'error');
+      return;
+    }
+    if (!bsaParsed.ok) {
+      notify(bsaParsed.message, 'error');
+      return;
+    }
+    const wtCheck = validateClinicalValue('weight_kg', wtParsed.value);
+    const bsaCheck = validateClinicalValue('bsa', bsaParsed.value);
+    if (wtCheck.level === 'block') {
+      notify(wtCheck.message || 'Invalid weight.', 'error');
+      return;
+    }
+    if (bsaCheck.level === 'block') {
+      notify(bsaCheck.message || 'Invalid BSA.', 'error');
+      return;
+    }
+    if (wtCheck.level === 'extreme' || bsaCheck.level === 'extreme') {
+      const msg = [wtCheck.level === 'extreme' ? wtCheck.message : '', bsaCheck.level === 'extreme' ? bsaCheck.message : '']
+        .filter(Boolean)
+        .join('\n');
+      if (!window.confirm(`${msg}\n\nSave anyway?`)) return;
+    }
+    const dup = findDuplicateMrn(patients, mMrn, patient.id);
+    if (dup) {
+      const st = dup.status === 'discharged' ? 'Archived' : 'Active';
+      if (!window.confirm(`MRN ${mMrn.trim()} is already used by ${dup.short_name} (${st}). Save anyway?`)) {
+        return;
+      }
+    }
+
     await updatePatient(
       patient.id,
       {
@@ -374,8 +416,8 @@ export function PatientDetailView({ patientId, onBack }: PatientDetailViewProps)
         blood_group: mBg,
         allergies: mAllergies.trim() || 'None known',
         transfusion_thresholds: mThresh.trim() || 'Standard',
-        weight_kg: mWt ? Number.parseFloat(mWt) : null,
-        bsa: mBsa ? Number.parseFloat(mBsa) : null,
+        weight_kg: wtParsed.value,
+        bsa: bsaParsed.value,
         flags: mFlags,
       },
       `Updated personal/clinical profile (${mName.trim()} · MRN ${mMrn.trim()})`
@@ -399,8 +441,9 @@ export function PatientDetailView({ patientId, onBack }: PatientDetailViewProps)
 
   return (
     <div className="space-y-3 pb-24">
-      {/* Sticky Top Header */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      {/* Clean Phase 3 Sticky Top Header */}
+      <div className="relative rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        {/* Action row: ← Board     [Copy] [⋯] */}
         <div className="flex items-center justify-between gap-2">
           <button
             onClick={onBack}
@@ -409,158 +452,196 @@ export function PatientDetailView({ patientId, onBack }: PatientDetailViewProps)
             <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
             {t('pt.board')}
           </button>
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => setShowCalcs(true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-900 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
-              title="Bedside calculators pre-filled from this patient"
-            >
-              <Calculator className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{t('pt.calculators')}</span>
-            </button>
+
+          <div className="relative flex items-center gap-1.5">
             <button
               onClick={() => void handleCopyWhatsApp()}
-              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
             >
               <Copy className="h-3.5 w-3.5" />
-              WA
+              Copy
             </button>
-            {canEdit && (
-              <>
+            <button
+              onClick={() => setShowHeaderMenu((v) => !v)}
+              className="rounded-lg border border-slate-200 p-1.5 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              aria-label="More patient actions"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+
+            {showHeaderMenu && (
+              <div className="absolute end-0 top-10 z-30 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900">
                 <button
                   onClick={() => {
-                    setTab('protocol');
-                    startEditMeta();
+                    setShowHeaderMenu(false);
+                    setShowCalcs(true);
                   }}
-                  className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
-                  title={t('pt.editData')}
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:text-slate-100 dark:hover:bg-slate-800"
                 >
-                  <Pencil className="h-3.5 w-3.5" />
+                  <Calculator className="h-4 w-4 text-teal-600" />
+                  {t('pt.calculators')}
                 </button>
-                <button
-                  onClick={() => setShowTransfer(!showTransfer)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
-                  title={t('common.transfer')}
-                >
-                  <ArrowRightLeft className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={() => {
-                    if (patient.status === 'active') {
-                      const note = window.prompt('Discharge note (optional):', 'Afebrile, stable for follow-up');
-                      if (note !== null) {
-                        void toggleDischarge(patient.id, note);
-                        onBack();
-                      }
-                    } else {
-                      void toggleDischarge(patient.id);
-                    }
-                  }}
-                  className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
-                  title={patient.status === 'active' ? 'Discharge to History' : 'Re-admit'}
-                >
-                  {patient.status === 'active' ? (
-                    <UserMinus className="h-3.5 w-3.5" />
-                  ) : (
-                    <RotateCcw className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              </>
+                {canEdit && (
+                  <>
+                    <button
+                      onClick={() => {
+                        setShowHeaderMenu(false);
+                        setTab('protocol');
+                        startEditMeta();
+                      }}
+                      className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:text-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Pencil className="h-4 w-4 text-slate-600 dark:text-slate-300" />
+                      {t('pt.editData')}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setShowHeaderMenu(false);
+                        setShowTransfer(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:text-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <ArrowRightLeft className="h-4 w-4 text-indigo-600" />
+                      {t('common.transfer')}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setShowHeaderMenu(false);
+                        if (patient.status === 'active') {
+                          const note = window.prompt('Discharge note (optional):', 'Afebrile, stable for follow-up');
+                          if (note !== null) {
+                            void toggleDischarge(patient.id, note);
+                            onBack();
+                          }
+                        } else {
+                          void toggleDischarge(patient.id);
+                        }
+                      }}
+                      className="flex w-full items-center gap-2.5 border-t border-slate-100 px-3.5 py-2.5 text-start text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-slate-800 dark:text-rose-400 dark:hover:bg-slate-800"
+                    >
+                      {patient.status === 'active' ? (
+                        <>
+                          <UserMinus className="h-4 w-4" />
+                          {t('common.discharge')}
+                        </>
+                      ) : (
+                        <>
+                          <RotateCcw className="h-4 w-4" />
+                          {t('common.readmit')}
+                        </>
+                      )}
+                    </button>
+                  </>
+                )}
+              </div>
             )}
           </div>
         </div>
 
-        <div className="mt-2.5 flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-              {patient.short_name}{' '}
-              <span className="text-sm font-normal text-slate-500">
-                {patient.age_label} · {patient.sex}
+        {/* Name · Age         SEVERITY */}
+        <div className="mt-2.5 flex items-center justify-between gap-2">
+          <h1 className="truncate text-xl font-bold text-slate-900 dark:text-white">
+            {patient.short_name}{' '}
+            <span className="text-sm font-normal text-slate-500">· {patient.age_label}</span>
+          </h1>
+          <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${sev.pill}`}>
+            {sev.label}
+          </span>
+        </div>
+
+        {/* Diagnosis · Unit · Weight */}
+        <En className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+          {patient.diagnosis} · {unit.short}
+          {patient.weight_kg != null ? ` · ${patient.weight_kg} kg` : ''}
+        </En>
+
+        {/* Allergy — ALWAYS visible when present */}
+        {patient.allergies && !/^(none|none known|nka|nkda|unknown|—|-)$/i.test(patient.allergies.trim()) && (
+          <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-900 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200">
+            ⚠ Allergy: {patient.allergies}
+          </div>
+        )}
+
+        {/* Top flags (+N) */}
+        {patient.flags.length > 0 && (
+          <En className="mt-2 flex flex-wrap items-center gap-1.5">
+            {patient.flags.slice(0, 2).map((f) => (
+              <span
+                key={f}
+                className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${URGENT_FLAG_MAP[f].chip}`}
+              >
+                {URGENT_FLAG_MAP[f].short}
               </span>
-            </h1>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              {patient.diagnosis} · MRN <span className="font-mono font-semibold">{patient.mrn}</span>
-            </p>
+            ))}
+            {patient.flags.length > 2 && (
+              <span className="text-[11px] font-semibold text-slate-500">
+                +{patient.flags.length - 2}
+              </span>
+            )}
+          </En>
+        )}
+
+        {/* Collapsible Details ▾ */}
+        <button
+          type="button"
+          onClick={() => setShowDetails((v) => !v)}
+          className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+        >
+          Details
+          <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showDetails ? 'rotate-180' : ''}`} />
+        </button>
+
+        {showDetails && (
+          <div className="mt-2 space-y-1.5 rounded-xl border border-slate-100 bg-slate-50/90 p-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200">
+            <En className="flex flex-wrap gap-x-3 gap-y-1">
+              <span><strong>MRN:</strong> {patient.mrn}</span>
+              <span><strong>Sex:</strong> {patient.sex}</span>
+              <span><strong>BG:</strong> {patient.blood_group}</span>
+              {patient.bsa != null && <span><strong>BSA:</strong> {patient.bsa} m²</span>}
+            </En>
             {(patient.phone || patient.address) && (
-              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 {patient.phone && (
                   <a
                     href={`tel:${patient.phone.replace(/\s+/g, '')}`}
-                    className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-teal-900 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
-                    title="Tap to call patient family"
+                    className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-teal-900 dark:border-teal-800 dark:bg-slate-900 dark:text-teal-200"
                   >
                     <Phone className="h-3 w-3" />
                     {patient.phone}
                   </a>
                 )}
                 {patient.address && (
-                  <span
-                    dir="auto"
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300"
-                  >
+                  <span dir="auto" className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
                     <MapPin className="h-3 w-3 text-slate-400" />
                     {patient.address}
                   </span>
                 )}
               </div>
             )}
-          </div>
-          <div className="flex shrink-0 flex-col items-end gap-1">
-            <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${sev.pill}`}>
-              {sev.label}
-            </span>
-            <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${unit.badge}`}>
-              {unit.label}
-            </span>
-          </div>
-        </div>
-
-        {/* Calm Metadata + Urgent Flags Strip */}
-        <En className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-          <span>
-            <strong className="text-slate-800 dark:text-slate-100">BG</strong> {patient.blood_group}
-          </span>
-          {patient.weight_kg != null && (
-            <>
-              <span className="text-slate-300 dark:text-slate-700">·</span>
-              <span>
-                {patient.weight_kg} kg{patient.bsa != null ? ` (${patient.bsa} m²)` : ''}
-              </span>
-            </>
-          )}
-          {activeProtocol && (
-            <>
-              <span className="text-slate-300 dark:text-slate-700">·</span>
-              <span className="inline-flex items-center gap-1 font-semibold text-purple-800 dark:text-purple-300">
+            {activeProtocol && (
+              <En className="flex items-center gap-1 text-[11px] font-semibold text-purple-800 dark:text-purple-300">
                 <Syringe className="h-3 w-3" />
                 {activeProtocol.protocol_name} · C{activeProtocol.cycle_number}D
                 {calcCycleDay(activeProtocol.cycle_start_date)}
-              </span>
-            </>
-          )}
-        </En>
-
-        {patient.flags.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {patient.flags.map((f) => (
-              <span
-                key={f}
-                className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${URGENT_FLAG_MAP[f].chip}`}
-              >
-                {URGENT_FLAG_MAP[f].label}
-              </span>
-            ))}
+              </En>
+            )}
+            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+              <strong>Transfusion targets:</strong> {patient.transfusion_thresholds}
+            </div>
+            {patient.flags.length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {patient.flags.map((f) => (
+                  <span
+                    key={f}
+                    className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-900 dark:text-slate-300"
+                  >
+                    {URGENT_FLAG_MAP[f].label}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         )}
-
-        {(patient.allergies && patient.allergies !== 'None known') && (
-          <div className="mt-2 rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
-            Allergy: {patient.allergies}
-          </div>
-        )}
-        <div className="mt-1 text-[11px] text-slate-500">
-          Transfusion targets: <span className="font-medium text-slate-700 dark:text-slate-300">{patient.transfusion_thresholds}</span>
-        </div>
 
         {/* Transfer Drawer */}
         {showTransfer && canEdit && (
@@ -1501,16 +1582,18 @@ export function PatientDetailView({ patientId, onBack }: PatientDetailViewProps)
                     ))}
                   </select>
                   <input
-                    type="number"
-                    step="0.1"
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
                     value={mWt}
                     onChange={(e) => setMWt(e.target.value)}
                     placeholder="Wt kg"
                     className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                   />
                   <input
-                    type="number"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
                     value={mBsa}
                     onChange={(e) => setMBsa(e.target.value)}
                     placeholder="BSA m²"

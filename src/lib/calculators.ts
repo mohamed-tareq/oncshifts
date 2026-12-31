@@ -430,9 +430,15 @@ export const TLS_GUIDANCE: Record<
   },
 };
 
+import { parseNumericSafe } from './numeric';
+
+/**
+ * Helper used by the UI to parse a form field into a number or null.
+ * Uses the shared safe clinical parser (supports dot, decimal comma, and Arabic digits;
+ * rejects ambiguous inputs like 1,500 or 1,2.3).
+ */
 export function parseNumeric(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const n = Number(trimmed.replace(/,/g, ''));
-  return Number.isFinite(n) ? n : null;
+  return parseNumericSafe(raw);
 }
+
+export { parseClinicalNumber, validateClinicalValue } from './numeric';

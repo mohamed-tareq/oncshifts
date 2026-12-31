@@ -64,6 +64,7 @@ export interface Patient {
   weight_kg: number | null;
   bsa: number | null;
   discharge_note?: string;
+  deleted_at?: string | null;
   version: number;
   updated_by: string;
   updated_by_name: string;
@@ -94,6 +95,9 @@ export interface Handover {
   copied_from_id: string | null;
   conflict_of_id: string | null;
   conflict_resolved: boolean;
+  /** Server updated_at this edit was based on — used to detect true offline edit conflicts. */
+  base_updated_at?: string | null;
+  deleted_at?: string | null;
   author_id: string;
   author_name: string;
   created_at: string;
@@ -111,6 +115,7 @@ export interface TaskItem {
   carried_over: boolean;
   done_by: string | null;
   done_at: string | null;
+  deleted_at?: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -142,6 +147,7 @@ export interface LabEntry extends LabValues {
   report_date: string; // YYYY-MM-DD
   report_id: string | null;
   notes: string;
+  deleted_at?: string | null;
   created_by: string;
   created_at: string;
 }
@@ -155,6 +161,7 @@ export interface ClinicalReport {
   report_date: string; // YYYY-MM-DD
   title: string;
   notes: string;
+  deleted_at?: string | null;
   created_by: string;
   created_at: string;
 }
@@ -173,6 +180,7 @@ export interface ReportPhoto {
   size_bytes: number;
   mime_type: string;
   uploaded: boolean;
+  deleted_at?: string | null;
   created_at: string;
 }
 
@@ -223,4 +231,7 @@ export interface AppSettings {
   dark_mode: boolean;
   theme: AppTheme;
   lang: AppLang;
+  /** Optional local SHA-256 salted PIN hash for quick lock screen on shared/ward phones. */
+  pin_hash?: string | null;
+  auto_lock_minutes?: number;
 }

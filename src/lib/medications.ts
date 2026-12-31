@@ -1,6 +1,11 @@
 /**
  * Reference antimicrobial regimens for pediatric oncology inpatients.
  * Adapted from PedsOnc Pocket (MIT). NOT prescribing orders — verify local FN protocol.
+ *
+ * PENDING PHARMACIST / CLINICIAN REVIEW (do not alter without sign-off):
+ *  - pip-tazo maxMgPerDose is currently 4500 mg (confirm whether local policy caps piperacillin at 4000 mg).
+ *  - gentamicin and amikacin have no fixed maxMgPerDose ceiling yet.
+ *  - maintenanceFluidMlHr in calculators.ts has no adult upper cap yet.
  */
 
 export type AntimicrobialGroup = 'antibiotic' | 'antifungal';

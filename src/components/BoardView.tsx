@@ -1,15 +1,11 @@
 import {
   AlertTriangle,
   Archive,
-  CheckSquare,
   Copy,
-  FileImage,
-  MapPin,
-  Phone,
   Plus,
   RotateCcw,
   Search,
-  Syringe,
+  Square,
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -22,15 +18,25 @@ import {
   SUB_UNITS,
   URGENT_FLAG_MAP,
 } from '../lib/constants';
-import { calcCycleDay, formatTimeAgo, todayISO } from '../lib/dates';
+import { calcCycleDay, formatShortDate, getInitials, todayISO } from '../lib/dates';
 import { copyTextToClipboard, formatUnitWhatsApp } from '../lib/whatsapp';
-import type { Patient, Severity, SubUnit } from '../types/clinical';
+import type { Handover, LabEntry, Patient, Severity, SubUnit } from '../types/clinical';
 import { En } from './En';
 
 interface BoardViewProps {
   onOpenPatient: (patientId: string) => void;
   onOpenNewPatient: () => void;
 }
+
+const FLAG_PRIORITY: Record<string, number> = {
+  febrile_neutropenia: 0,
+  tls_risk: 1,
+  bleeding_risk: 2,
+  isolation: 3,
+  transfusion_dependent: 4,
+  active_chemo: 5,
+  central_line: 6,
+};
 
 export function BoardView({ onOpenPatient, onOpenNewPatient }: BoardViewProps) {
   const {
@@ -39,8 +45,8 @@ export function BoardView({ onOpenPatient, onOpenNewPatient }: BoardViewProps) {
     handovers,
     tasks,
     labs,
-    photos,
     settings,
+    user,
     canEdit,
     toggleDischarge,
     notify,
@@ -48,10 +54,11 @@ export function BoardView({ onOpenPatient, onOpenNewPatient }: BoardViewProps) {
   const { t, lang } = useI18n();
 
   const [unitFilter, setUnitFilter] = useState<'all' | SubUnit>('all');
-  const [sevFilter, setSevFilter] = useState<'all' | Severity>('all');
+  const [onlyMine, setOnlyMine] = useState(false);
   const [onlyFn, setOnlyFn] = useState(false);
   const [onlyOpenTasks, setOnlyOpenTasks] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
+  const [viewMode, setViewMode] = useState<'compact' | 'detailed'>('compact');
   const [search, setSearch] = useState('');
 
   const activePatients = useMemo(
@@ -91,27 +98,34 @@ export function BoardView({ onOpenPatient, onOpenNewPatient }: BoardViewProps) {
         .filter((h) => h.patient_id === patient.id && !h.conflict_of_id)
         .sort((a, b) => b.created_at.localeCompare(a.created_at));
       const latestHandover = patientHandovers[0];
+      const previousHandover = patientHandovers[1];
       const hasConflict = handovers.some(
         (h) => h.patient_id === patient.id && h.conflict_of_id && !h.conflict_resolved
       );
-      const openTasks = tasks.filter((t) => t.patient_id === patient.id && !t.is_done);
+      const openTasks = tasks.filter((tk) => tk.patient_id === patient.id && !tk.is_done);
       const latestLab = labs
         .filter((l) => l.patient_id === patient.id)
-        .sort((a, b) => b.report_date.localeCompare(a.report_date) || b.created_at.localeCompare(a.created_at))[0];
-      const photoCount = photos.filter((ph) => ph.patient_id === patient.id).length;
+        .sort(
+          (a, b) =>
+            b.report_date.localeCompare(a.report_date) || b.created_at.localeCompare(a.created_at)
+        )[0];
 
-      return { patient, protocol, latestHandover, hasConflict, openTasks, latestLab, photoCount };
+      return { patient, protocol, latestHandover, previousHandover, hasConflict, openTasks, latestLab };
     });
-  }, [activePatients, handovers, labs, photos, protocols, tasks]);
+  }, [activePatients, handovers, labs, protocols, tasks]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return enriched
-      .filter(({ patient, openTasks }) => {
+      .filter(({ patient, latestHandover, openTasks }) => {
         if (unitFilter !== 'all' && patient.sub_unit !== unitFilter) return false;
-        if (sevFilter !== 'all' && patient.severity !== sevFilter) return false;
         if (onlyFn && !patient.flags.includes('febrile_neutropenia')) return false;
         if (onlyOpenTasks && openTasks.length === 0) return false;
+        if (onlyMine && user) {
+          const isMyPatient =
+            patient.updated_by === user.id || latestHandover?.author_id === user.id;
+          if (!isMyPatient) return false;
+        }
         if (q) {
           const hay =
             `${patient.short_name} ${patient.mrn} ${patient.phone || ''} ${patient.address || ''} ${patient.diagnosis}`.toLowerCase();
@@ -119,19 +133,18 @@ export function BoardView({ onOpenPatient, onOpenNewPatient }: BoardViewProps) {
         }
         return true;
       })
-      .sort((a, b) => {
-        const sevDiff =
-          SEVERITY_META[a.patient.severity].rank - SEVERITY_META[b.patient.severity].rank;
-        if (sevDiff !== 0) return sevDiff;
-        return a.patient.short_name.localeCompare(b.patient.short_name);
-      });
-  }, [enriched, onlyFn, onlyOpenTasks, search, sevFilter, unitFilter]);
+      .sort((a, b) => a.patient.short_name.localeCompare(b.patient.short_name));
+  }, [enriched, onlyFn, onlyMine, onlyOpenTasks, search, unitFilter, user]);
 
-  const unstableCount = activePatients.filter((p) => p.severity === 'unstable').length;
-  const fnCount = activePatients.filter((p) => p.flags.includes('febrile_neutropenia')).length;
-  const openTasksTotal = tasks.filter(
-    (t) => !t.is_done && activePatients.some((p) => p.id === t.patient_id)
-  ).length;
+  const grouped = useMemo(() => {
+    const order: Severity[] = ['unstable', 'watcher', 'stable'];
+    return order
+      .map((sev) => ({
+        severity: sev,
+        items: filtered.filter((it) => it.patient.severity === sev),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [filtered]);
 
   const handleCopyUnitWhatsApp = async () => {
     const label = unitFilter === 'all' ? 'All Units' : SUB_UNIT_MAP[unitFilter].label;
@@ -141,6 +154,7 @@ export function BoardView({ onOpenPatient, onOpenNewPatient }: BoardViewProps) {
         patient: e.patient,
         protocol: e.protocol,
         handover: e.latestHandover,
+        previousHandover: e.previousHandover,
         latestLab: e.latestLab,
         openTasks: e.openTasks,
       })),
@@ -158,44 +172,7 @@ export function BoardView({ onOpenPatient, onOpenNewPatient }: BoardViewProps) {
 
   return (
     <div className="space-y-3 pb-24">
-      {/* Quick Status Strip */}
-      <div className="grid grid-cols-3 gap-2">
-        <button
-          onClick={() => setSevFilter(sevFilter === 'unstable' ? 'all' : 'unstable')}
-          className={`rounded-xl border px-3 py-2 text-left transition ${
-            sevFilter === 'unstable'
-              ? 'border-red-500 bg-red-50 dark:bg-red-950/50'
-              : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
-          }`}
-        >
-          <div className="text-lg font-bold text-red-600 dark:text-red-400">{unstableCount}</div>
-          <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">{t('board.unstable')}</div>
-        </button>
-        <button
-          onClick={() => setOnlyFn(!onlyFn)}
-          className={`rounded-xl border px-3 py-2 text-left transition ${
-            onlyFn
-              ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/50'
-              : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
-          }`}
-        >
-          <div className="text-lg font-bold text-rose-700 dark:text-rose-400">{fnCount}</div>
-          <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">{t('board.fn')}</div>
-        </button>
-        <button
-          onClick={() => setOnlyOpenTasks(!onlyOpenTasks)}
-          className={`rounded-xl border px-3 py-2 text-left transition ${
-            onlyOpenTasks
-              ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/50'
-              : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
-          }`}
-        >
-          <div className="text-lg font-bold text-teal-700 dark:text-teal-400">{openTasksTotal}</div>
-          <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">{t('board.openTodos')}</div>
-        </button>
-      </div>
-
-      {/* Sub-unit filter pills */}
+      {/* Sub-unit pills */}
       <div className="no-scrollbar flex gap-2 overflow-x-auto py-0.5">
         <button
           onClick={() => setUnitFilter('all')}
@@ -246,7 +223,7 @@ export function BoardView({ onOpenPatient, onOpenNewPatient }: BoardViewProps) {
         )}
       </div>
 
-      {/* Search + WhatsApp Copy Row */}
+      {/* Search + WhatsApp Copy */}
       <div className="flex gap-2">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -277,79 +254,115 @@ export function BoardView({ onOpenPatient, onOpenNewPatient }: BoardViewProps) {
         </button>
       </div>
 
-      {/* Active filter reset */}
-      {(sevFilter !== 'all' || onlyFn || onlyOpenTasks) && (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-slate-500">Filtered:</span>
-          {sevFilter !== 'all' && (
-            <button
-              onClick={() => setSevFilter('all')}
-              className="flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 font-medium dark:bg-slate-800"
-            >
-              {SEVERITY_META[sevFilter].label} <X className="h-3 w-3" />
-            </button>
-          )}
-          {onlyFn && (
-            <button
-              onClick={() => setOnlyFn(false)}
-              className="flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 font-medium text-rose-800 dark:bg-rose-950 dark:text-rose-200"
-            >
-              FN <X className="h-3 w-3" />
-            </button>
-          )}
-          {onlyOpenTasks && (
-            <button
-              onClick={() => setOnlyOpenTasks(false)}
-              className="flex items-center gap-1 rounded-full bg-teal-100 px-2.5 py-0.5 font-medium text-teal-800 dark:bg-teal-950 dark:text-teal-200"
-            >
-              Open tasks <X className="h-3 w-3" />
-            </button>
-          )}
+      {/* Quick Filters + Compact/Detailed Switch */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+          <button
+            onClick={() => setOnlyMine((v) => !v)}
+            className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+              onlyMine
+                ? 'border-teal-600 bg-teal-50 text-teal-900 dark:bg-teal-950/60 dark:text-teal-200'
+                : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+            }`}
+          >
+            My patients
+          </button>
+          <button
+            onClick={() => setOnlyFn((v) => !v)}
+            className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+              onlyFn
+                ? 'border-red-500 bg-red-50 text-red-800 dark:bg-red-950/60 dark:text-red-200'
+                : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+            }`}
+          >
+            Febrile neutropenia
+          </button>
+          <button
+            onClick={() => setOnlyOpenTasks((v) => !v)}
+            className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+              onlyOpenTasks
+                ? 'border-amber-500 bg-amber-50 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
+                : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+            }`}
+          >
+            Pending tasks
+          </button>
         </div>
-      )}
 
-      {/* Patient Cards */}
-      {filtered.length === 0 ? (
+        <div className="flex shrink-0 rounded-lg bg-slate-200/80 p-0.5 text-[10px] font-bold dark:bg-slate-800">
+          <button
+            onClick={() => setViewMode('compact')}
+            className={`rounded-md px-2 py-1 ${
+              viewMode === 'compact'
+                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
+                : 'text-slate-500'
+            }`}
+          >
+            Compact
+          </button>
+          <button
+            onClick={() => setViewMode('detailed')}
+            className={`rounded-md px-2 py-1 ${
+              viewMode === 'detailed'
+                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
+                : 'text-slate-500'
+            }`}
+          >
+            Detailed
+          </button>
+        </div>
+      </div>
+
+      {/* Grouped Patient Cards */}
+      {grouped.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center dark:border-slate-700 dark:bg-slate-900">
           <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-            No matching patients in this view.
+            {t('board.noMatches')}
           </p>
           {canEdit && (
             <button
               onClick={onOpenNewPatient}
               className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white"
             >
-              <Plus className="h-4 w-4" /> Admit New Patient
+              <Plus className="h-4 w-4" /> {t('board.admitNew')}
             </button>
           )}
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {filtered.map(({ patient, protocol, latestHandover, hasConflict, openTasks, latestLab, photoCount }) => {
-            const sev = SEVERITY_META[patient.severity];
-            const unit = SUB_UNIT_MAP[patient.sub_unit];
+        <div className="space-y-4">
+          {grouped.map((group) => {
+            const meta = SEVERITY_META[group.severity];
             return (
-              <PatientCard
-                key={patient.id}
-                patient={patient}
-                sev={sev}
-                unit={unit}
-                protocol={protocol}
-                latestHandover={latestHandover}
-                hasConflict={hasConflict}
-                openTasksCount={openTasks.length}
-                urgentTasksCount={openTasks.filter((t) => t.priority === 'urgent').length}
-                latestLab={latestLab}
-                photoCount={photoCount}
-                showContact={search.trim().length > 0}
-                onOpen={() => onOpenPatient(patient.id)}
-              />
+              <section key={group.severity} className="space-y-2">
+                <div className="flex items-center gap-2 px-1">
+                  <span className={`h-2 w-2 rounded-full ${meta.dot}`} />
+                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {meta.label} ({group.items.length})
+                  </h3>
+                </div>
+                <div className="space-y-2">
+                  {group.items.map(({ patient, protocol, latestHandover, hasConflict, openTasks, latestLab }) => (
+                    <PatientCard
+                      key={patient.id}
+                      patient={patient}
+                      protocol={protocol}
+                      latestHandover={latestHandover}
+                      hasConflict={hasConflict}
+                      openTasksCount={openTasks.length}
+                      urgentTasksCount={openTasks.filter((tk) => tk.priority === 'urgent').length}
+                      latestLab={latestLab}
+                      detailed={viewMode === 'detailed'}
+                      onOpen={() => onOpenPatient(patient.id)}
+                    />
+                  ))}
+                </div>
+              </section>
             );
           })}
         </div>
       )}
 
-      {/* Archived / Discharged Matches (searchable right from Board!) */}
+      {/* Archived / Discharged Matches */}
       {archivedMatches.length > 0 && (
         <div className="space-y-2 pt-2">
           <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-500">
@@ -403,54 +416,46 @@ export function BoardView({ onOpenPatient, onOpenNewPatient }: BoardViewProps) {
   );
 }
 
-const FLAG_PRIORITY: Record<string, number> = {
-  febrile_neutropenia: 0,
-  tls_risk: 1,
-  bleeding_risk: 2,
-  isolation: 3,
-  transfusion_dependent: 4,
-  active_chemo: 5,
-  central_line: 6,
-};
-
 function PatientCard({
   patient,
-  sev,
-  unit,
   protocol,
   latestHandover,
   hasConflict,
   openTasksCount,
   urgentTasksCount,
   latestLab,
-  photoCount,
-  showContact,
+  detailed,
   onOpen,
 }: {
   patient: Patient;
-  sev: (typeof SEVERITY_META)[Severity];
-  unit: (typeof SUB_UNIT_MAP)[SubUnit];
   protocol?: ReturnType<typeof useApp>['protocols'][number];
-  latestHandover?: ReturnType<typeof useApp>['handovers'][number];
+  latestHandover?: Handover;
   hasConflict: boolean;
   openTasksCount: number;
   urgentTasksCount: number;
-  latestLab?: ReturnType<typeof useApp>['labs'][number];
-  photoCount: number;
-  showContact: boolean;
+  latestLab?: LabEntry;
+  detailed: boolean;
   onOpen: () => void;
 }) {
-  const keyLabChips = (['anc', 'hb', 'plt', 'crp'] as const)
+  const sev = SEVERITY_META[patient.severity];
+  const unit = SUB_UNIT_MAP[patient.sub_unit];
+  const today = todayISO();
+
+  // Only ABNORMAL labs on the compact Board card (dated if older than today)
+  const abnormalLabs = (['anc', 'hb', 'plt', 'crp', 'k', 'creat', 'uric'] as const)
     .map((key) => {
       const val = latestLab?.[key];
       if (val == null) return null;
       const def = LAB_FIELDS.find((f) => f.key === key)!;
       const tone = def.criticalCheck?.(val);
+      if (!tone) return null;
       return { key, short: def.short, val, tone };
     })
-    .filter(Boolean) as Array<{ key: string; short: string; val: number; tone?: 'critical' | 'warn' | null }>;
+    .filter(Boolean) as Array<{ key: string; short: string; val: number; tone: 'critical' | 'warn' }>;
 
-  // Show only top 2 priority flags on the board card to eliminate clutter; rest collapse into +N
+  const labDateOld = latestLab?.report_date && latestLab.report_date !== today;
+
+  // Priority flags: show top 2 + overflow count
   const sortedFlags = [...patient.flags].sort(
     (a, b) => (FLAG_PRIORITY[a] ?? 9) - (FLAG_PRIORITY[b] ?? 9)
   );
@@ -460,146 +465,109 @@ function PatientCard({
   return (
     <button
       onClick={onOpen}
-      className="group relative flex w-full overflow-hidden rounded-2xl border border-slate-200 bg-white text-left shadow-sm transition hover:border-teal-400 active:scale-[0.99] dark:border-slate-800 dark:bg-slate-900"
+      className="flex w-full overflow-hidden rounded-2xl border border-slate-200 bg-white text-start shadow-sm transition hover:border-teal-400 active:scale-[0.99] dark:border-slate-800 dark:bg-slate-900"
     >
-      {/* Left severity bar */}
       <div className={`w-1.5 shrink-0 ${sev.bar}`} />
 
-      <div className="min-w-0 flex-1 space-y-1.5 p-3.5">
-        {/* Top Row: Name, Diagnosis/Chemo, Severity + quiet Unit */}
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0">
-              <span className="truncate text-base font-bold text-slate-900 dark:text-white">
-                {patient.short_name}
-              </span>
-              <span className="text-xs font-medium text-slate-500">
-                {patient.age_label} · {patient.sex}
-              </span>
-              <span className="font-mono text-[11px] text-slate-400">{patient.mrn}</span>
-            </div>
-            <div className="mt-0.5 truncate text-xs text-slate-600 dark:text-slate-400">
-              {patient.diagnosis}
-              {protocol && (
-                <span className="text-slate-400 dark:text-slate-500">
-                  {' '}· {protocol.protocol_name.split(' ')[0]} C{protocol.cycle_number}D
-                  {calcCycleDay(protocol.cycle_start_date)}
+      <div className="min-w-0 flex-1 space-y-1.5 p-3">
+        {/* Line 1: Initials/Name · Age         SEVERITY */}
+        <div className="flex items-center justify-between gap-2">
+          <En className="truncate text-[15px] font-bold text-slate-900 dark:text-white">
+            {getInitials(patient.short_name)}{' '}
+            <span className="text-xs font-normal text-slate-500">· {patient.age_label}</span>
+          </En>
+          <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${sev.pill}`}>
+            {sev.label}
+          </span>
+        </div>
+
+        {/* Line 2: Diagnosis · Unit (+ chemo day in Detailed mode only) */}
+        <En className="truncate text-xs text-slate-600 dark:text-slate-400">
+          {patient.diagnosis} · {unit.short}
+          {detailed && protocol
+            ? ` · ${protocol.protocol_name.split(' ')[0]} C${protocol.cycle_number}D${calcCycleDay(protocol.cycle_start_date)}`
+            : ''}
+        </En>
+
+        {/* Conflict alert (always kept visible) */}
+        {hasConflict && (
+          <div className="flex items-center gap-1.5 rounded-lg bg-amber-100 px-2 py-1 text-[11px] font-semibold text-amber-900">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            Offline edit conflict — tap to compare
+          </div>
+        )}
+
+        {/* Line 3: Flags (+N)    Abnormal labs (dated if old) */}
+        {(visibleFlags.length > 0 || abnormalLabs.length > 0) && (
+          <En className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="flex items-center gap-1">
+              {visibleFlags.map((f) => (
+                <span
+                  key={f}
+                  className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${URGENT_FLAG_MAP[f].chip}`}
+                >
+                  {URGENT_FLAG_MAP[f].short}
                 </span>
+              ))}
+              {extraFlagCount > 0 && (
+                <span className="text-[10px] font-semibold text-slate-400">+{extraFlagCount}</span>
               )}
             </div>
-            {showContact && (patient.address || patient.phone) && (
-              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {patient.address && (
-                  <span className="inline-flex items-center gap-1">
-                    <MapPin className="h-3 w-3 shrink-0 text-slate-400" />
-                    {patient.address}
+            {abnormalLabs.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                {abnormalLabs.slice(0, 3).map((lab) => (
+                  <span
+                    key={lab.key}
+                    className={
+                      lab.tone === 'critical'
+                        ? 'font-bold text-red-700 dark:text-red-400'
+                        : 'font-semibold text-amber-700 dark:text-amber-300'
+                    }
+                  >
+                    {lab.short} {lab.val}
                   </span>
-                )}
-                {patient.phone && (
-                  <span className="inline-flex items-center gap-1 font-mono">
-                    <Phone className="h-3 w-3 shrink-0 text-teal-600 dark:text-teal-400" />
-                    {patient.phone}
+                ))}
+                {labDateOld && latestLab && (
+                  <span className="font-sans text-[10px] text-slate-400">
+                    ({formatShortDate(latestLab.report_date)})
                   </span>
                 )}
               </div>
             )}
-          </div>
-
-          <div className="flex shrink-0 flex-col items-end gap-0.5">
-            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${sev.pill}`}>
-              {sev.label}
-            </span>
-            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-              {unit.short}
-            </span>
-          </div>
-        </div>
-
-        {/* Conflict alert */}
-        {hasConflict && (
-          <div className="flex items-center gap-1.5 rounded-lg bg-amber-100 px-2 py-1 text-[11px] font-semibold text-amber-900">
-            <AlertTriangle className="h-3.5 w-3.5" />
-            Offline edit conflict — tap to compare & keep
-          </div>
-        )}
-
-        {/* Single calm status line: top 2 flags (+N) + key labs */}
-        {(visibleFlags.length > 0 || keyLabChips.length > 0) && (
-          <En className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            {visibleFlags.map((f) => (
-              <span
-                key={f}
-                className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${URGENT_FLAG_MAP[f].chip}`}
-              >
-                {URGENT_FLAG_MAP[f].short}
-              </span>
-            ))}
-            {extraFlagCount > 0 && (
-              <span className="text-[10px] font-semibold text-slate-400">+{extraFlagCount}</span>
-            )}
-            {visibleFlags.length > 0 && keyLabChips.length > 0 && (
-              <span className="text-slate-300 dark:text-slate-700">|</span>
-            )}
-            {keyLabChips.map((chip) => (
-              <span
-                key={chip.key}
-                className={`font-mono text-[11px] ${
-                  chip.tone === 'critical'
-                    ? 'rounded bg-red-100 px-1 font-bold text-red-800 dark:bg-red-950 dark:text-red-200'
-                    : chip.tone === 'warn'
-                      ? 'font-bold text-amber-700 dark:text-amber-300'
-                      : 'text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {chip.short} {chip.val}
-              </span>
-            ))}
-            {latestLab?.source_type === 'outside' && (
-              <span className="text-[10px] text-sky-700 dark:text-sky-400">
-                ({latestLab.center_name})
-              </span>
-            )}
           </En>
         )}
 
-        {/* Handover Preview */}
-        {latestHandover?.summary && (
+        {/* Line 4: One-line Watch-out */}
+        {latestHandover?.watch_outs?.trim() && (
           <p
             dir="auto"
-            className="line-clamp-2 text-xs leading-relaxed text-slate-700 dark:text-slate-300"
+            className="truncate text-[11px] font-medium text-amber-800 dark:text-amber-300"
           >
-            {latestHandover.summary}
+            ⚠ Watch: {latestHandover.watch_outs.trim()}
           </p>
         )}
 
-        {/* Footer Meta */}
-        <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          <span className="truncate">
-            {latestHandover
-              ? `${latestHandover.author_name} · ${formatTimeAgo(latestHandover.created_at)}`
-              : `Added by ${patient.updated_by_name} · ${formatTimeAgo(patient.updated_at)}`}
-          </span>
-          <div className="flex shrink-0 items-center gap-2.5">
-            {photoCount > 0 && (
-              <span className="inline-flex items-center gap-0.5 font-medium text-sky-700 dark:text-sky-300">
-                <FileImage className="h-3.5 w-3.5" />
-                {photoCount}
-              </span>
-            )}
-            {openTasksCount > 0 && (
-              <span
-                className={`inline-flex items-center gap-0.5 font-semibold ${
-                  urgentTasksCount > 0
-                    ? 'text-rose-700 dark:text-rose-400'
-                    : 'text-teal-700 dark:text-teal-400'
-                }`}
-              >
-                <CheckSquare className="h-3.5 w-3.5" />
-                {openTasksCount}
-              </span>
-            )}
+        {/* Detailed mode extra: handover summary preview */}
+        {detailed && latestHandover?.summary?.trim() && (
+          <p dir="auto" className="line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
+            {latestHandover.summary.trim()}
+          </p>
+        )}
+
+        {/* Line 5: Open tasks count */}
+        {openTasksCount > 0 && (
+          <div className="flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+            <Square className="h-3 w-3 shrink-0 text-slate-400" />
+            <span>
+              {openTasksCount} task{openTasksCount === 1 ? '' : 's'}
+              {urgentTasksCount > 0 && (
+                <span className="font-semibold text-rose-700 dark:text-rose-400">
+                  {' '}({urgentTasksCount} urgent)
+                </span>
+              )}
+            </span>
           </div>
-        </div>
+        )}
       </div>
     </button>
   );

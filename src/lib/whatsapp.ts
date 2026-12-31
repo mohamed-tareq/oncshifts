@@ -1,65 +1,92 @@
-import { APP_NAME, SEVERITY_META, SUB_UNIT_MAP, URGENT_FLAG_MAP } from './constants';
-import { calcCycleDay, formatShiftLabel, getInitials, todayISO } from './dates';
+import { APP_NAME, LAB_FIELDS, SEVERITY_META } from './constants';
+import { formatShortDate, formatShiftLabel, getInitials, todayISO } from './dates';
 import type { ChemoProtocol, Handover, LabEntry, Patient, TaskItem } from '../types/clinical';
 
-function displayName(patient: Patient, initialsOnly: boolean): string {
-  return initialsOnly ? getInitials(patient.short_name) : patient.short_name;
+function hasRealAllergy(allergies: string | null | undefined): boolean {
+  if (!allergies) return false;
+  const clean = allergies.trim().toLowerCase();
+  return Boolean(clean) && !['none', 'none known', 'nka', 'nkda', 'unknown', '—', '-'].includes(clean);
 }
 
-function formatKeyLabsLine(lab?: LabEntry): string | null {
+function displayLabel(patient: Patient, initialsOnly: boolean, includeAge: boolean): string {
+  const base = initialsOnly ? getInitials(patient.short_name) : patient.short_name.trim();
+  if (includeAge && patient.age_label && patient.age_label !== '—') {
+    return `${base} (${patient.age_label})`;
+  }
+  return base;
+}
+
+function formatLatestLabsShort(lab: LabEntry | undefined, refDateISO: string): string | null {
   if (!lab) return null;
   const parts: string[] = [];
-  if (lab.wbc != null) parts.push(`WBC ${lab.wbc}`);
-  if (lab.anc != null) parts.push(`ANC ${lab.anc}`);
-  if (lab.hb != null) parts.push(`Hb ${lab.hb}`);
-  if (lab.plt != null) parts.push(`Plt ${lab.plt}`);
-  if (lab.crp != null) parts.push(`CRP ${lab.crp}`);
-  if (lab.creat != null) parts.push(`Cr ${lab.creat}`);
-  if (lab.k != null) parts.push(`K ${lab.k}`);
-  if (lab.uric != null) parts.push(`UA ${lab.uric}`);
+  for (const key of ['wbc', 'anc', 'hb', 'plt', 'crp', 'creat', 'k', 'uric', 'ldh'] as const) {
+    const val = lab[key];
+    if (val == null) continue;
+    const def = LAB_FIELDS.find((f) => f.key === key);
+    parts.push(`${def?.short || key} ${val}`);
+  }
   if (parts.length === 0) return null;
-  const src = lab.source_type === 'outside' ? ` (${lab.center_name || 'Outside'})` : '';
-  return `Labs [${lab.report_date}]${src}: ${parts.join(' | ')}`;
+  const dateSuffix = lab.report_date && lab.report_date !== refDateISO ? ` (${formatShortDate(lab.report_date)})` : '';
+  return `${parts.join(' · ')}${dateSuffix}`;
 }
 
 export function formatPatientWhatsApp(params: {
   patient: Patient;
   protocol?: ChemoProtocol;
   handover?: Handover;
+  previousHandover?: Handover;
   latestLab?: LabEntry;
   openTasks: TaskItem[];
   initialsOnly: boolean;
+  includeAge?: boolean;
 }): string {
-  const { patient, protocol, handover, latestLab, openTasks, initialsOnly } = params;
-  const sev = SEVERITY_META[patient.severity];
-  const unit = SUB_UNIT_MAP[patient.sub_unit];
-  const flags = patient.flags.map((f) => URGENT_FLAG_MAP[f]?.short || f).join(', ');
+  const {
+    patient,
+    handover,
+    previousHandover,
+    latestLab,
+    openTasks,
+    initialsOnly,
+    includeAge = false,
+  } = params;
 
   const lines: string[] = [];
-  lines.push(
-    `${sev.emoji} *${displayName(patient, initialsOnly)}* (${patient.age_label}${patient.sex}) · ${unit.short}`
-  );
-  const locLine = patient.address ? ` | ${patient.address}` : '';
-  lines.push(`MRN: ${patient.mrn} | ${patient.diagnosis} | BG: ${patient.blood_group || '—'}${locLine}`);
-  if (!initialsOnly && patient.phone) lines.push(`Phone: ${patient.phone}`);
+  lines.push(`*${displayLabel(patient, initialsOnly, includeAge)}*`);
 
-  if (flags) lines.push(`Flags: ${flags}`);
-  if (protocol) {
-    lines.push(
-      `Chemo: ${protocol.protocol_name} · C${protocol.cycle_number}D${calcCycleDay(protocol.cycle_start_date)}`
-    );
+  if (hasRealAllergy(patient.allergies)) {
+    lines.push(`⚠ Allergy: ${patient.allergies.trim()}`);
   }
-  const labLine = formatKeyLabsLine(latestLab);
-  if (labLine) lines.push(labLine);
-  if (handover?.summary) lines.push(`Summary: ${handover.summary.trim()}`);
-  if (handover?.watch_outs) lines.push(`Watch-out: ${handover.watch_outs.trim()}`);
+
+  if (previousHandover?.summary?.trim()) {
+    lines.push('');
+    lines.push(`Previous (${formatShortDate(previousHandover.shift_date)}):`);
+    lines.push(previousHandover.summary.trim());
+  }
+
+  const refDate = handover?.shift_date || todayISO();
+  const newLines: string[] = [];
+  if (handover?.summary?.trim()) newLines.push(handover.summary.trim());
+
+  const labLine = formatLatestLabsShort(latestLab, refDate);
+  if (labLine) newLines.push(labLine);
+
+  if (handover?.watch_outs?.trim()) {
+    newLines.push(`Watch: ${handover.watch_outs.trim()}`);
+  }
+
   if (openTasks.length > 0) {
-    lines.push('Pending:');
-    openTasks.forEach((t) => {
-      const pTag = t.priority === 'urgent' ? ' [URGENT]' : '';
-      lines.push(`  • ${t.title}${pTag}`);
-    });
+    const taskList = openTasks
+      .map((t) => (t.priority === 'urgent' ? `${t.title} [URGENT]` : t.title))
+      .join(', ');
+    newLines.push(`Pending: ${taskList}`);
   }
+
+  if (newLines.length > 0) {
+    lines.push('');
+    lines.push(`New (${formatShortDate(refDate)}):`);
+    lines.push(...newLines);
+  }
+
   return lines.join('\n');
 }
 
@@ -69,6 +96,7 @@ export function formatUnitWhatsApp(params: {
     patient: Patient;
     protocol?: ChemoProtocol;
     handover?: Handover;
+    previousHandover?: Handover;
     latestLab?: LabEntry;
     openTasks: TaskItem[];
   }>;
@@ -79,15 +107,30 @@ export function formatUnitWhatsApp(params: {
   const sorted = [...items].sort(
     (a, b) => SEVERITY_META[a.patient.severity].rank - SEVERITY_META[b.patient.severity].rank
   );
+
+  // Detect name/initials collisions -> include age only for colliding entries
+  const labelCounts = new Map<string, number>();
+  for (const it of sorted) {
+    const key = displayLabel(it.patient, initialsOnly, false).toLowerCase();
+    labelCounts.set(key, (labelCounts.get(key) || 0) + 1);
+  }
+
   const header = [
-    `*${APP_NAME} — ${unitLabel} Handover*`,
-    `${formatShiftLabel(shiftDate || todayISO())} | ${sorted.length} active patient(s)`,
+    `*${APP_NAME} — ${unitLabel}*`,
+    `${formatShiftLabel(shiftDate || todayISO())} · ${sorted.length} patient(s)`,
     '────────────────',
   ].join('\n');
 
   if (sorted.length === 0) return `${header}\nNo active patients.`;
 
-  const body = sorted.map((it) => formatPatientWhatsApp({ ...it, initialsOnly })).join('\n\n');
+  const body = sorted
+    .map((it) => {
+      const key = displayLabel(it.patient, initialsOnly, false).toLowerCase();
+      const collides = (labelCounts.get(key) || 0) > 1;
+      return formatPatientWhatsApp({ ...it, initialsOnly, includeAge: collides });
+    })
+    .join('\n\n');
+
   return `${header}\n\n${body}`;
 }
 

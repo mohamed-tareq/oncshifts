@@ -2,6 +2,7 @@ import {
   CloudOff,
   Download,
   Globe,
+  Lock,
   LogOut,
   Monitor,
   Moon,
@@ -21,6 +22,7 @@ import { DEMO_PROFILES } from '../db/seed';
 import { useI18n } from '../i18n/I18nContext';
 import { formatDateTime } from '../lib/dates';
 import { warmOfflineOcrPack } from '../lib/ocr';
+import { hashPin, isValidPin } from '../lib/pin';
 import { exportBackupJson, importBackupJson } from '../lib/sync';
 import type { AppTheme, UserRole } from '../types/clinical';
 
@@ -61,6 +63,8 @@ export function MenuView({ pwa }: MenuViewProps) {
   const [ocrMsg, setOcrMsg] = useState<string | null>(null);
   const [confirmLogoutPending, setConfirmLogoutPending] = useState<number | null>(null);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [pinDraft, setPinDraft] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
 
   // Admin create resident form
@@ -390,7 +394,9 @@ export function MenuView({ pwa }: MenuViewProps) {
         <div className="grid grid-cols-2 gap-2">
           <button
             onClick={() => {
-              void exportBackupJson().then(() => notify('Backup JSON downloaded', 'success'));
+              void exportBackupJson({ includePhotos: false }).then(() =>
+                notify('Backup JSON downloaded', 'success')
+              );
             }}
             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-semibold text-white dark:bg-sky-700"
           >
@@ -405,6 +411,86 @@ export function MenuView({ pwa }: MenuViewProps) {
             {t('menu.backupImport')}
           </button>
         </div>
+        <button
+          onClick={() => {
+            void exportBackupJson({ includePhotos: true }).then(() =>
+              notify('Full backup with photos downloaded', 'success')
+            );
+          }}
+          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
+        >
+          <Download className="h-3.5 w-3.5" />
+          Export Backup WITH Photos (larger file)
+        </button>
+      </div>
+
+      {/* Local PIN Lock & Auto-Lock */}
+      <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+          <Lock className="h-4 w-4 text-teal-600" />
+          App PIN Lock
+        </div>
+        <p className="text-xs text-slate-500">
+          Optional 4–6 digit PIN to lock the screen on shared ward phones. Stored locally as a SHA-256 hash.
+        </p>
+        {settings.pin_hash ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={settings.auto_lock_minutes || 5}
+              onChange={(e) =>
+                void updateSettings({ auto_lock_minutes: Number(e.target.value) })
+              }
+              className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            >
+              <option value={1}>Auto-lock: 1 min</option>
+              <option value={5}>Auto-lock: 5 min</option>
+              <option value={15}>Auto-lock: 15 min</option>
+            </select>
+            <button
+              onClick={async () => {
+                await updateSettings({ pin_hash: null });
+                notify('PIN lock removed', 'info');
+              }}
+              className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200"
+            >
+              Remove PIN
+            </button>
+          </div>
+        ) : (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPinError(null);
+              if (!isValidPin(pinDraft)) {
+                setPinError('Enter 4 to 6 digits.');
+                return;
+              }
+              const h = await hashPin(pinDraft);
+              await updateSettings({ pin_hash: h });
+              setPinDraft('');
+              notify('PIN lock enabled', 'success');
+            }}
+            className="flex gap-2"
+          >
+            <input
+              type="password"
+              inputMode="numeric"
+              dir="ltr"
+              maxLength={6}
+              value={pinDraft}
+              onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, ''))}
+              placeholder="4–6 digit PIN"
+              className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            />
+            <button
+              type="submit"
+              className="rounded-xl bg-teal-700 px-4 py-2 text-xs font-bold text-white"
+            >
+              Set PIN
+            </button>
+          </form>
+        )}
+        {pinError && <p className="text-xs text-rose-600">{pinError}</p>}
       </div>
 
       {/* Admin User Management */}

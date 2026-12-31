@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import type {
+  AppMode,
   AppSettings,
   AuditLog,
   ChemoProtocol,
@@ -33,8 +34,8 @@ class OncShiftsDB extends Dexie {
   sync_queue!: Table<SyncQueueItem, number>;
   kv!: Table<KVRecord, string>;
 
-  constructor() {
-    super('oncshifts_db_v1');
+  constructor(name: string) {
+    super(name);
     this.version(1).stores({
       profiles: 'id, username, role, active',
       patients: 'id, mrn, sub_unit, status, severity, updated_at',
@@ -52,7 +53,20 @@ class OncShiftsDB extends Dexie {
   }
 }
 
-export const db = new OncShiftsDB();
+/**
+ * Isolated databases so Cloud patient data can NEVER leak into Demo Mode:
+ *  - cloudDb keeps the original 'oncshifts_db_v1' name to preserve existing local data.
+ *  - demoDb uses its own 'oncshifts_demo_v1' database.
+ */
+export const cloudDb = new OncShiftsDB('oncshifts_db_v1');
+export const demoDb = new OncShiftsDB('oncshifts_demo_v1');
+
+export let db: OncShiftsDB = demoDb;
+
+export function setActiveDbMode(mode: AppMode): OncShiftsDB {
+  db = mode === 'cloud' ? cloudDb : demoDb;
+  return db;
+}
 
 export const DEFAULT_SETTINGS: AppSettings = {
   mode: 'demo',
@@ -71,10 +85,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   dark_mode: false,
   theme: 'system',
   lang: 'en',
+  pin_hash: null,
+  auto_lock_minutes: 5,
 };
 
+/** Global app settings live in cloudDb.kv so theme/lang/PIN persist across modes. */
 export async function getSettings(): Promise<AppSettings> {
-  const row = await db.kv.get('settings');
+  const row = await cloudDb.kv.get('settings');
   if (!row || !row.value) return DEFAULT_SETTINGS;
   return { ...DEFAULT_SETTINGS, ...(row.value as Partial<AppSettings>) };
 }
@@ -82,7 +99,7 @@ export async function getSettings(): Promise<AppSettings> {
 export async function saveSettings(partial: Partial<AppSettings>): Promise<AppSettings> {
   const current = await getSettings();
   const next = { ...current, ...partial };
-  await db.kv.put({ key: 'settings', value: next });
+  await cloudDb.kv.put({ key: 'settings', value: next });
   return next;
 }
 
@@ -94,7 +111,7 @@ export async function queueMutation(
 ): Promise<void> {
   const settings = await getSettings();
   if (settings.mode === 'demo') return; // Demo mode stays purely local
-  await db.sync_queue.add({
+  await cloudDb.sync_queue.add({
     entity_type,
     entity_id,
     operation,
@@ -105,17 +122,25 @@ export async function queueMutation(
   });
 }
 
-export async function clearClinicalData(): Promise<void> {
+export async function clearClinicalData(target: OncShiftsDB = db): Promise<void> {
   await Promise.all([
-    db.patients.clear(),
-    db.chemo_protocols.clear(),
-    db.handovers.clear(),
-    db.tasks.clear(),
-    db.lab_entries.clear(),
-    db.reports.clear(),
-    db.report_photos.clear(),
-    db.transfers.clear(),
-    db.audit_logs.clear(),
-    db.sync_queue.clear(),
+    target.patients.clear(),
+    target.chemo_protocols.clear(),
+    target.handovers.clear(),
+    target.tasks.clear(),
+    target.lab_entries.clear(),
+    target.reports.clear(),
+    target.report_photos.clear(),
+    target.transfers.clear(),
+    target.audit_logs.clear(),
+    target.sync_queue.clear(),
   ]);
+}
+
+/** Clears all cloud PHI from the device on sign-out without touching Demo Mode data. */
+export async function clearCloudDataOnSignOut(): Promise<void> {
+  await clearClinicalData(cloudDb);
+  await cloudDb.profiles.clear();
+  await cloudDb.kv.delete('active_user');
+  await cloudDb.kv.delete('patient_conflicts');
 }

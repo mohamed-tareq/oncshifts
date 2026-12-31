@@ -55,14 +55,29 @@ export function formatDateTime(iso: string): string {
 
 /**
  * Calculates Cycle Day (1-indexed: start date is Day 1).
+ * Uses UTC calendar dates so DST transitions (e.g. Egypt summer-time 23h/25h days)
+ * never shift the day count off by 1.
  */
-export function calcCycleDay(startDateISO: string): number {
+export function calcCycleDay(startDateISO: string, todayOverrideISO?: string): number {
   if (!startDateISO) return 1;
-  const [y, m, d] = startDateISO.split('-').map(Number);
-  const start = new Date(y, m - 1, d);
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const diffDays = Math.floor((today.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
+  const [sy, sm, sd] = startDateISO.split('-').map(Number);
+  if ([sy, sm, sd].some((n) => !Number.isFinite(n))) return 1;
+
+  let ty: number;
+  let tm: number;
+  let td: number;
+  if (todayOverrideISO) {
+    [ty, tm, td] = todayOverrideISO.split('-').map(Number);
+  } else {
+    const now = new Date();
+    ty = now.getFullYear();
+    tm = now.getMonth() + 1;
+    td = now.getDate();
+  }
+
+  const startUtc = Date.UTC(sy, sm - 1, sd);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const diffDays = Math.round((todayUtc - startUtc) / 86_400_000);
   return Math.max(1, diffDays + 1);
 }
 
