@@ -1,5 +1,5 @@
 import { APP_NAME, LAB_FIELDS, SEVERITY_META } from './constants';
-import { formatShortDate, formatShiftLabel, getInitials, todayISO } from './dates';
+import { formatShortDate, formatShiftLabel, todayISO } from './dates';
 import type { ChemoProtocol, Handover, LabEntry, Patient, TaskItem } from '../types/clinical';
 
 function hasRealAllergy(allergies: string | null | undefined): boolean {
@@ -8,8 +8,8 @@ function hasRealAllergy(allergies: string | null | undefined): boolean {
   return Boolean(clean) && !['none', 'none known', 'nka', 'nkda', 'unknown', '—', '-'].includes(clean);
 }
 
-function displayLabel(patient: Patient, initialsOnly: boolean, includeAge: boolean): string {
-  const base = initialsOnly ? getInitials(patient.short_name) : patient.short_name.trim();
+function displayLabel(patient: Patient, includeAge: boolean): string {
+  const base = patient.short_name.trim();
   if (includeAge && patient.age_label && patient.age_label !== '—') {
     return `${base} (${patient.age_label})`;
   }
@@ -51,7 +51,7 @@ export function formatPatientWhatsApp(params: {
   } = params;
 
   const lines: string[] = [];
-  lines.push(`*${displayLabel(patient, initialsOnly, includeAge)}*`);
+  lines.push(`*${displayLabel(patient, includeAge)}*`);
 
   if (hasRealAllergy(patient.allergies)) {
     lines.push(`⚠ Allergy: ${patient.allergies.trim()}`);
@@ -108,10 +108,10 @@ export function formatUnitWhatsApp(params: {
     (a, b) => SEVERITY_META[a.patient.severity].rank - SEVERITY_META[b.patient.severity].rank
   );
 
-  // Detect name/initials collisions -> include age only for colliding entries
+  // Detect name collisions -> include age only for colliding entries
   const labelCounts = new Map<string, number>();
   for (const it of sorted) {
-    const key = displayLabel(it.patient, initialsOnly, false).toLowerCase();
+    const key = displayLabel(it.patient, false).toLowerCase();
     labelCounts.set(key, (labelCounts.get(key) || 0) + 1);
   }
 
@@ -125,9 +125,9 @@ export function formatUnitWhatsApp(params: {
 
   const body = sorted
     .map((it) => {
-      const key = displayLabel(it.patient, initialsOnly, false).toLowerCase();
+      const key = displayLabel(it.patient, false).toLowerCase();
       const collides = (labelCounts.get(key) || 0) > 1;
-      return formatPatientWhatsApp({ ...it, initialsOnly, includeAge: collides });
+      return formatPatientWhatsApp({ ...it, initialsOnly: false, includeAge: collides });
     })
     .join('\n\n');
 

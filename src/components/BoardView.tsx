@@ -18,7 +18,7 @@ import {
   SUB_UNITS,
   URGENT_FLAG_MAP,
 } from '../lib/constants';
-import { calcCycleDay, formatShortDate, getInitials, todayISO } from '../lib/dates';
+import { calcCycleDay, formatShortDate, todayISO } from '../lib/dates';
 import { copyTextToClipboard, formatUnitWhatsApp } from '../lib/whatsapp';
 import type { Handover, LabEntry, Patient, Severity, SubUnit } from '../types/clinical';
 import { En } from './En';
@@ -470,10 +470,10 @@ function PatientCard({
       <div className={`w-1.5 shrink-0 ${sev.bar}`} />
 
       <div className="min-w-0 flex-1 space-y-1.5 p-3">
-        {/* Line 1: Initials/Name · Age         SEVERITY */}
+        {/* Line 1: Full Name · Age         SEVERITY */}
         <div className="flex items-center justify-between gap-2">
           <En className="truncate text-[15px] font-bold text-slate-900 dark:text-white">
-            {getInitials(patient.short_name)}{' '}
+            {patient.short_name}{' '}
             <span className="text-xs font-normal text-slate-500">· {patient.age_label}</span>
           </En>
           <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${sev.pill}`}>

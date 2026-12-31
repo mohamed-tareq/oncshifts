@@ -101,7 +101,7 @@ describe('Phase 3: WhatsApp privacy-safe format', () => {
       openTasks: [task],
       initialsOnly: true,
     });
-    expect(out).toContain('*Y.M.*');
+    expect(out).toContain('*Youssef M.*');
     expect(out).toContain('⚠ Allergy: ceftriaxone');
     expect(out).toContain('Previous (29 Dec):');
     expect(out).toContain('Febrile, started pip-tazo.');
@@ -131,18 +131,18 @@ describe('Phase 3: WhatsApp privacy-safe format', () => {
     expect(out).not.toContain('Previous');
   });
 
-  it('adds age ONLY when initials collide inside unit export', () => {
-    const pt2: Patient = { ...basePt, id: 'p2', short_name: 'Yara M.', age_label: '9y' };
+  it('adds age ONLY when full names collide inside unit export', () => {
+    const pt2: Patient = { ...basePt, id: 'p2', short_name: 'Youssef M.', age_label: '9y' };
     const unitOut = formatUnitWhatsApp({
       unitLabel: 'ICU',
       items: [
         { patient: basePt, handover: latestHo, openTasks: [] },
         { patient: pt2, handover: latestHo, openTasks: [] },
       ],
-      initialsOnly: true,
+      initialsOnly: false,
       shiftDate: '2026-12-30',
     });
-    expect(unitOut).toContain('*Y.M. (6y)*');
-    expect(unitOut).toContain('*Y.M. (9y)*');
+    expect(unitOut).toContain('*Youssef M. (6y)*');
+    expect(unitOut).toContain('*Youssef M. (9y)*');
   });
 });

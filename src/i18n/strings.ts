@@ -159,7 +159,7 @@ const en = {
   'login.demoTitle': 'Launch Demo Mode (Works Offline)',
   'login.demoOr': 'Or try Offline Demo Mode',
   'login.demoBtn': 'Open Demo Board',
-  'login.privacyTip': 'Privacy tip: Do not enter patient National IDs. Use MRN, short name/initials, and residency/governorate.',
+  'login.privacyTip': 'Privacy tip: Do not enter patient National IDs. Use MRN, full name, and residency/governorate.',
 
   // PWA Banner
   'pwa.updateReady': 'A new version of OncShifts is ready.',

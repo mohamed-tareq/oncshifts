@@ -1466,7 +1466,7 @@ export function PatientDetailView({ patientId, onBack }: PatientDetailViewProps)
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="mb-0.5 block text-[10px] font-semibold text-slate-500">
-                      Short Name / Initials *
+                      Full Name *
                     </label>
                     <input
                       required

@@ -316,24 +316,7 @@ export function MenuView({ pwa }: MenuViewProps) {
           </div>
         </div>
 
-        {/* WhatsApp Initials */}
-        <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800">
-          <div className="flex items-center gap-3">
-            <Shield className="h-5 w-5 shrink-0 text-emerald-600" />
-            <div>
-              <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                {t('menu.waInitials')}
-              </div>
-              <div className="text-xs text-slate-500">{t('menu.waInitialsSub')}</div>
-            </div>
-          </div>
-          <input
-            type="checkbox"
-            checked={settings.whatsapp_initials_only}
-            onChange={(e) => void updateSettings({ whatsapp_initials_only: e.target.checked })}
-            className="h-5 w-5 accent-teal-600"
-          />
-        </label>
+        {/* Theme & Language only — full patient names always shown */}
       </div>
 
       {/* Optional Offline OCR Pack */}

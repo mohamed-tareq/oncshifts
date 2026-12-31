@@ -123,7 +123,7 @@ export function NewPatientModal({ onClose, onCreated }: NewPatientModalProps) {
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">Admit New Patient</h2>
             <p className="text-[11px] text-amber-700 dark:text-amber-300">
-              Privacy: use short name/initials + MRN (no National ID).
+              Privacy: use patient full name + MRN (no National ID).
             </p>
           </div>
           <button
@@ -138,7 +138,7 @@ export function NewPatientModal({ onClose, onCreated }: NewPatientModalProps) {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Short Name / Initials *
+                Full Name *
               </label>
               <input
                 required
